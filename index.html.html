@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LinkCompact — Encurtador em lote</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b1020; --panel:#121a2d; --panel2:#0e1526; --line:#25324b; --text:#eef3ff; --muted:#98a8c5; --accent:#7c9cff; --accent2:#5de0bd; --danger:#ff7f91; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:radial-gradient(ellipse at top left,#1b2850 0,transparent 42%),var(--bg); color:var(--text); font:15px/1.5 Inter,system-ui,-apple-system,Segoe UI,sans-serif; padding:36px 18px; }
+  .wrap { max-width:980px; margin:auto; }
+  header { margin-bottom:28px; }
+  .eyebrow { color:var(--accent2); text-transform:uppercase; letter-spacing:.13em; font-size:12px; font-weight:800; }
+  h1 { margin:8px 0; font-size:clamp(28px,5vw,42px); letter-spacing:-.04em; }
+  .sub { color:var(--muted); max-width:650px; margin:0; }
+  .panel { background:rgba(18,26,45,.94); border:1px solid var(--line); border-radius:18px; padding:22px; box-shadow:0 18px 50px #0003; }
+  label { display:block; font-weight:700; margin-bottom:10px; }
+  textarea { width:100%; min-height:220px; resize:vertical; border-radius:12px; border:1px solid var(--line); background:var(--panel2); color:var(--text); padding:15px; outline:none; font:14px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace; }
+  textarea:focus { border-color:var(--accent); box-shadow:0 0 0 3px #7c9cff22; }
+  .hint { color:var(--muted); font-size:12px; margin-top:8px; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+  button { border:0; border-radius:10px; padding:11px 16px; font-weight:800; cursor:pointer; transition:.15s; }
+  button:hover { transform:translateY(-1px); filter:brightness(1.08); }
+  .primary { background:var(--accent); color:#081126; }
+  .secondary { background:#263450; color:var(--text); border:1px solid #344461; }
+  .status { min-height:22px; color:var(--muted); margin:14px 0 0; }
+  .status.error { color:var(--danger); }
+  .results-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:28px 0 12px; }
+  h2 { margin:0; font-size:20px; }
+  .count { color:var(--muted); font-size:13px; }
+  .results { display:grid; gap:10px; }
+  .item { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:15px; border:1px solid var(--line); background:var(--panel); border-radius:12px; }
+  .name { font-weight:750; overflow-wrap:anywhere; }
+  .short { color:var(--accent2); font-size:13px; overflow-wrap:anywhere; margin-top:5px; }
+  .original { color:var(--muted); font-size:12px; overflow-wrap:anywhere; margin-top:4px; }
+  .item button { padding:8px 12px; background:#263450; color:var(--text); border:1px solid #344461; }
+  .empty { color:var(--muted); padding:22px; text-align:center; border:1px dashed var(--line); border-radius:12px; }
+  footer { margin-top:22px; color:var(--muted); font-size:12px; }
+  @media(max-width:600px) { body{padding:22px 12px}.panel{padding:15px}.item{grid-template-columns:1fr}.item button{justify-self:start} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Ferramenta local • links em lote</div>
+    <h1>LinkCompact <span style="color:var(--accent)">↗</span></h1>
+    <p class="sub">Cole o conteúdo do e-mail. O site encontra as URLs, encurta uma por uma e mantém o nome ou texto que acompanha cada link.</p>
+  </header>
+
+  <section class="panel">
+    <label for="input">Conteúdo do e-mail</label>
+    <textarea id="input" placeholder="Cole aqui a descrição do e-mail com os nomes e URLs…&#10;&#10;Exemplo:&#10;Banner Natal - https://exemplo.com/arquivos/banner-final.jpg&#10;Story promoção: https://exemplo.com/arquivos/story-01.png"></textarea>
+    <div class="hint">Aceita texto misturado com URLs. Para cada link, tenta usar como título o texto que aparece na mesma linha antes dele.</div>
+    <div class="actions">
+      <button class="primary" id="go">Encurtar links</button>
+      <button class="secondary" id="copyAll" disabled>Copiar todos</button>
+      <button class="secondary" id="clear">Limpar</button>
+    </div>
+    <p class="status" id="status" aria-live="polite"></p>
+  </section>
+
+  <div class="results-head">
+    <h2>Resultados</h2>
+    <span class="count" id="count">0 links</span>
+  </div>
+  <div class="results" id="results"><div class="empty">Os links encurtados aparecerão aqui.</div></div>
+  <footer>O encurtamento exige internet; tenta is.gd diretamente e usa proxy como alternativa. O proxy recebe as URLs enviadas. Evite colar links privados, com tokens ou dados de acesso.</footer>
+</div>
+<script>
+const input = document.getElementById('input');
+const go = document.getElementById('go');
+const copyAll = document.getElementById('copyAll');
+const clear = document.getElementById('clear');
+const statusEl = document.getElementById('status');
+const resultsEl = document.getElementById('results');
+const countEl = document.getElementById('count');
+let output = [];
+
+function extractLinks(text) {
+  const found = [];
+  const lines = text.split(/\r?\n/);
+  let currentName = '';
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Markdown destination syntax: [visible text](destination URL).
+    const markdown = line.match(/\[([^\]]*)\]\((https?:\/\/[^)]+)\)/i);
+    if (markdown) {
+      const url = markdown[2].replace(/[),.;!?]+$/, '');
+      const label = markdown[1].trim();
+      found.push({ name: currentName || (label && !/^https?:\/\//i.test(label) ? label : ''), url });
+      currentName = '';
+      continue;
+    }
+
+    // A line containing a URL is treated as exactly one URL.
+    const urlMatch = line.match(/https?:\/\/\S+/i);
+    if (urlMatch) {
+      const url = urlMatch[0].replace(/[),.;!?]+$/, '');
+      const prefix = line.slice(0, urlMatch.index).trim().replace(/[\s:|—–-]+$/, '');
+      found.push({ name: currentName || prefix || '', url });
+      currentName = '';
+      continue;
+    }
+
+    // Plain text line without a URL becomes the title for the next URL.
+    currentName = line.replace(/^#+\s*/, '').replace(/^[•*> \d.)]+/, '').trim();
+  }
+
+  // Do not shorten the same destination more than once.
+  const unique = [];
+  const seen = new Set();
+  for (const item of found) {
+    if (!seen.has(item.url)) {
+      seen.add(item.url);
+      unique.push({ ...item, name: item.name || `Link ${unique.length + 1}` });
+    }
+  }
+  return unique;
+}
+
+async function shorten(url) {
+  const target = 'https://is.gd/create.php?format=json&url=' + encodeURIComponent(url);
+
+  async function callIsGd(endpoint) {
+    const response = await fetch(endpoint);
+    const body = await response.text();
+    if (!response.ok) throw new Error(`HTTP ${response.status}: ${body.slice(0, 160)}`);
+    let data;
+    try { data = JSON.parse(body); }
+    catch { throw new Error('Resposta não JSON: ' + body.slice(0, 160)); }
+    if (data.errorcode) throw new Error(`API ${data.errorcode}: ${data.errormessage || 'erro no encurtador'}`);
+    if (!data.shorturl) throw new Error('API não retornou shorturl.');
+    return data.shorturl;
+  }
+
+  // Try direct request first; if the browser/network blocks it (often CORS/Cloudflare),
+  // retry via the public CORS proxy. The proxy can see the URL being shortened.
+  try {
+    return await callIsGd(target);
+  } catch (directError) {
+    try {
+      return await callIsGd('https://proxy.cors.dev/' + target);
+    } catch (proxyError) {
+      throw new Error(
+        `Acesso direto falhou: ${directError.message}. ` +
+        `Proxy também falhou: ${proxyError.message}. ` +
+        `Abra o site em Chrome/Firefox com internet e confira se a rede bloqueia esses domínios.`
+      );
+    }
+  }
+}
+
+function render() {
+  resultsEl.innerHTML = '';
+  countEl.textContent = `${output.length} ${output.length === 1 ? 'link' : 'links'}`;
+  copyAll.disabled = output.length === 0;
+  if (!output.length) {
+    resultsEl.innerHTML = '<div class="empty">Os links encurtados aparecerão aqui.</div>';
+    return;
+  }
+  output.forEach((item, i) => {
+    const card = document.createElement('div');
+    card.className = 'item';
+    const info = document.createElement('div');
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = `${i + 1}. ${item.name}`;
+    const short = document.createElement('div');
+    short.className = 'short';
+    short.style.marginTop = '8px';
+    short.textContent = item.short ? item.short : 'Encurtamento não disponível';
+    info.append(name, short);
+    const btn = document.createElement('button');
+    btn.textContent = item.short ? 'Copiar link' : 'Ver erro';
+    btn.disabled = false;
+    btn.addEventListener('click', async () => {
+      if (!item.short) {
+        alert(item.error || 'Não foi possível encurtar este link. Clique em Encurtar links para tentar novamente.');
+        return;
+      }
+      try { await navigator.clipboard.writeText(item.short); btn.textContent = 'Copiado!'; }
+      catch { btn.textContent = 'Não copiou'; }
+      setTimeout(() => btn.textContent = 'Copiar link', 1300);
+    });
+    card.append(info, btn);
+    resultsEl.append(card);
+  });
+}
+
+go.addEventListener('click', async () => {
+  const links = extractLinks(input.value);
+  output = [];
+  render();
+  statusEl.className = 'status';
+  if (!links.length) {
+    statusEl.textContent = 'Não encontrei nenhuma URL http ou https no texto.';
+    return;
+  }
+  go.disabled = true;
+  go.textContent = 'Encurtando…';
+  statusEl.textContent = `Encontrados ${links.length} links. Processando…`;
+  for (let i = 0; i < links.length; i++) {
+    const item = { ...links[i], short: '', error: '' };
+    try { item.short = await shorten(item.url); }
+    catch (e) { item.error = e.message || 'Falha na conexão'; }
+    output.push(item);
+    render();
+    statusEl.textContent = `Processados ${i + 1} de ${links.length}.`;
+  }
+  const failures = output.filter(x => !x.short).length;
+  statusEl.className = failures ? 'status error' : 'status';
+  statusEl.textContent = failures
+    ? `Concluído com ${failures} erro(s). Confira a mensagem de erro exibida e tente novamente.`
+    : `Pronto! ${output.length} links encurtados.`;
+  go.disabled = false;
+  go.textContent = 'Encurtar links';
+});
+
+copyAll.addEventListener('click', async () => {
+  const text = output.filter(x => x.short).map((x, i) => `${i + 1}. ${x.name}\n${x.short}`).join('\n\n');
+  try {
+    await navigator.clipboard.writeText(text);
+    statusEl.className = 'status';
+    statusEl.textContent = 'Todos os links encurtados foram copiados.';
+  } catch {
+    statusEl.className = 'status error';
+    statusEl.textContent = 'O navegador bloqueou a cópia. Copie os resultados manualmente.';
+  }
+});
+
+clear.addEventListener('click', () => {
+  input.value = '';
+  output = [];
+  render();
+  statusEl.className = 'status';
+  statusEl.textContent = '';
+});
+</script>
+</body>
+</html>
